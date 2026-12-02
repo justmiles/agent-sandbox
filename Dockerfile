@@ -107,7 +107,9 @@ RUN curl -sfLo - https://github.com/sst/opencode/releases/download/v${GITHUB_REL
 
 # Browser (BROWSER=true): Google Chrome on a virtual display, viewed in a web
 # page through noVNC. Chrome comes from Google's own apt repository, which
-# offers only the current stable release.
+# offers only the current stable release. The packages pull in systemd, whose
+# runtime directory /run/systemd/netif belongs to systemd-network; systemd
+# never runs here, so it's removed and only root owns files outside the home.
 ENV GITHUB_RELEASE_NOVNC__NOVNC=1.7.0
 ENV PLAYWRIGHT_MCP_VERSION=0.0.86
 RUN curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
@@ -125,6 +127,7 @@ RUN curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor
     fonts-noto-color-emoji \
   && apt-get clean autoclean \
   && rm -rf /var/lib/{apt,dpkg,cache,log}/ \
+  && rm -rf /run/systemd/netif \
   && install -d -o root -g root -m 0755 /opt/novnc \
   && curl -sfLo - https://github.com/novnc/noVNC/archive/refs/tags/v${GITHUB_RELEASE_NOVNC__NOVNC}.tar.gz \
     | tar --no-same-owner -xzf - --strip-components=1 -C /opt/novnc
