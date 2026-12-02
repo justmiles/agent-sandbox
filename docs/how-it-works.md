@@ -11,7 +11,8 @@ The image is Ubuntu 22.04 with [s6-overlay](https://github.com/just-containers/s
 5. **`init-home`** (oneshot, after `tailscale-revoke`) sets the user and group IDs and fixes ownership as root, then fills the home directory as `sandbox`.
 6. **`nix-packages`** (oneshot, after `init-home` and `tailscale-revoke`) installs `~/package.nix` as `sandbox`.
 7. **`tailscale`** (oneshot, after `tailscaled`, `tailscale-revoke` and `init-home`) makes `sandbox` the operator if `TS_OPERATOR=true`, then runs `tailscale up` if `TS_AUTH_KEY` is set, passing the key in a file under `/run/harness` that it removes afterwards. When the container stops, it runs `tailscale down`.
-8. **`start.sh`** (root) runs once the services are up. In order, it:
+8. **`browser-display`, `browser-wm`, `browser-web` and `browser-chrome`** (long-running, after `init-home` and `tailscale-revoke`) idle unless `BROWSER=true`. Then root starts each as `sandbox`: the TigerVNC X server on display `:99`, Openbox, websockify serving noVNC, and Google Chrome. Chrome comes back when it exits. See [the README](../README.md#browser).
+9. **`start.sh`** (root) runs once the services are up. In order, it:
    - refuses to go on, unless `TS_OPERATOR=true`, if `tailscale-revoke` didn't succeed in this run or `tailscaled` now reports an operator;
    - adds the `SANDBOX_GIDS` groups;
    - with `DOCKER_DIND=true`, repeats the Docker-in-Docker checks and waits up to 60 seconds until `sandbox` can reach the daemon;
@@ -19,7 +20,7 @@ The image is Ubuntu 22.04 with [s6-overlay](https://github.com/just-containers/s
 
 On `docker stop`, s6 stops the agent first, then the services in reverse order.
 
-Each service logs to the container's output with its name as a prefix, such as `[init-home]`, and to `/var/log/<service>/current`. `tailscale-revoke` is the exception: it logs as `[tailscale]`, to `/var/log/tailscale/current`.
+Each service logs to the container's output with its name as a prefix, such as `[init-home]`, and to `/var/log/<service>/current`. `tailscale-revoke` is the exception: it logs as `[tailscale]`, to `/var/log/tailscale/current`. The browser services log as `[browser-<part>]`, to `/var/log/browser/<part>/current`.
 
 ## What runs as root
 
@@ -32,6 +33,7 @@ Each service logs to the container's output with its name as a prefix, such as `
 | `nix-packages` | `sandbox` | Root only starts it. |
 | `tailscale up` and `down` | root, or `sandbox` with `TS_OPERATOR=true` | |
 | `dockerd` | root | Only with `DOCKER_DIND=true`. |
+| Browser services | root, then `sandbox` | Root writes the VNC password file and logs; Xvnc, Openbox, websockify and Chrome run as `sandbox`. |
 | `start.sh` | root, until it starts the agent | Groups and checks. |
 | The agent | `sandbox` | |
 
@@ -43,14 +45,15 @@ None of this contains an agent that has Docker access. See [docker.md](docker.md
 
 | Path | Job |
 | ---- | --- |
-| `Dockerfile` | Installs apt packages, Tailscale, Nix and the Nix toolset, s6-overlay, OpenCode and Claude Code. Copies `home/` into the home directory and `rootfs/` to `/`, then makes the root-owned skeleton `/home_skel`. |
+| `Dockerfile` | Installs apt packages, Tailscale, Google Chrome and noVNC, Nix and the Nix toolset, s6-overlay, OpenCode and Claude Code. Copies `home/` into the home directory and `rootfs/` to `/`, then makes the root-owned skeleton `/home_skel`. |
 | `rootfs/usr/local/bin/start.sh` | Shared setup before the agent, as described above. |
-| `rootfs/usr/local/lib/agents/claude.sh` | Runs `claude rc $CLAUDE_RC_ARGS` in `~/workspace` under `script`, which gives it a terminal. If it fails, prints the login and trust hint and waits 5 minutes before exiting. |
+| `rootfs/usr/local/lib/agents/claude.sh` | Runs `claude rc $CLAUDE_RC_ARGS` in `~/workspace` under `script`, which gives it a terminal. With `BROWSER=true` it first writes the user-scope MCP server `agent-browser`. If `claude rc` fails, prints the login and trust hint and waits 5 minutes before exiting. |
 | `rootfs/usr/local/lib/agents/opencode.sh` | Runs `opencode serve $OPENCODE_ARGS`. |
 | `rootfs/usr/local/lib/agents/itsaplan.sh` | Runs `npx -y @itsaplan/runner@$ITSAPLAN_RUNNER_VERSION` in `~/workspace`. |
 | `rootfs/usr/local/lib/harness/root-env.sh` | Root's fixed PATH. |
 | `rootfs/usr/local/lib/harness/tailscale.sh` | Helpers to check and clear the Tailscale operator. |
 | `rootfs/usr/local/lib/harness/dind.sh` | Docker-in-Docker checks and cgroup setup. |
+| `rootfs/usr/local/lib/harness/browser.sh` | `BROWSER` settings and helpers shared by the browser services and `claude.sh`. |
 | `rootfs/etc/s6-overlay/s6-rc.d/` | One directory per service. `user/contents.d/` lists the services that start. A `dependencies` file or `dependencies.d/` directory sets the order. |
 | `.../init-home/scripts/run.sh` | Root part of `init-home`: applies `SANDBOX_UID` and `SANDBOX_GID`, re-owns the old IDs' files in `/home/sandbox`, except on mounts under it, and the directories of `/nix`. |
 | `.../init-home/scripts/populate.sh` | `sandbox` part: copies missing files from `/home_skel` and resets the Nix profile links to the image's. |
@@ -58,10 +61,12 @@ None of this contains an agent that has Docker access. See [docker.md](docker.md
 | `.../tailscaled/run` | Builds the `tailscaled` arguments from `TS_STATE_DIR`, `TS_STATE` and `TS_USERSPACE`. |
 | `.../tailscale/scripts/tailscale.sh` | `revoke`, `up` and `down` for the `tailscale-revoke` and `tailscale` services. |
 | `.../dockerd/run` | Starts `dockerd` for Docker-in-Docker. |
+| `.../browser-*/run` | The browser: X server, window manager, web viewer and Chrome. |
+| `rootfs/opt/novnc/index.html` | Sends `/` on the viewer port to noVNC, connected and sized to the window. |
 | `home/` | The default home directory: `.bashrc`, Nix config, the OpenCode config, the `package.nix` template and `workspace/.claude/settings.json`. |
 | `test/smoke.sh` | Starts the image in each mode and checks the behaviour above. |
 | `.github/workflows/docker.yml` | Builds, runs the smoke test, and pushes the tested image. |
-| `renovate.json` | Keeps the pinned OpenCode, s6-overlay and Claude Code versions current. |
+| `renovate.json` | Keeps the pinned OpenCode, s6-overlay, noVNC, Playwright MCP and Claude Code versions current. |
 | `justfile` | `build`, `push`, `test`, `run` and `run-shell` recipes. |
 
 The agent's PATH is `~/.nix-profile/bin`, then the image's PATH, then `~/bin`.

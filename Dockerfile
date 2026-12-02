@@ -105,6 +105,33 @@ RUN curl -sfLo - https://github.com/just-containers/s6-overlay/releases/download
 # Install https://github.com/sst/opencode
 RUN curl -sfLo - https://github.com/sst/opencode/releases/download/v${GITHUB_RELEASE_SST__OPENCODE}/opencode-linux-x64.tar.gz | tar --no-same-owner -xzf - -C /usr/local/bin
 
+# Browser (BROWSER=true): Google Chrome on a virtual display, viewed in a web
+# page through noVNC. Chrome comes from Google's own apt repository, which
+# offers only the current stable release. The packages pull in systemd, whose
+# runtime directory /run/systemd/netif belongs to systemd-network; systemd
+# never runs here, so it's removed and only root owns files outside the home.
+ENV GITHUB_RELEASE_NOVNC__NOVNC=1.7.0
+ENV PLAYWRIGHT_MCP_VERSION=0.0.86
+RUN curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
+  && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
+    > /etc/apt/sources.list.d/google-chrome.list \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends \
+    google-chrome-stable \
+    tigervnc-standalone-server \
+    tigervnc-tools \
+    openbox \
+    python3-websockify \
+    fonts-dejavu-core \
+    fonts-liberation \
+    fonts-noto-color-emoji \
+  && apt-get clean autoclean \
+  && rm -rf /var/lib/{apt,dpkg,cache,log}/ \
+  && rm -rf /run/systemd/netif \
+  && install -d -o root -g root -m 0755 /opt/novnc \
+  && curl -sfLo - https://github.com/novnc/noVNC/archive/refs/tags/v${GITHUB_RELEASE_NOVNC__NOVNC}.tar.gz \
+    | tar --no-same-owner -xzf - --strip-components=1 -C /opt/novnc
+
 # Pinned Versions - Claude Code. The image decides the version, so updates are off.
 ENV CLAUDE_CODE_VERSION=2.1.330
 ENV DISABLE_UPDATES=1
@@ -147,7 +174,7 @@ ENV S6_CMD_WAIT_FOR_SERVICES_MAXTIME=300000
 RUN mkdir -p /home_skel && cp -a /home/sandbox/. /home_skel/ \
   && chown -R -h root:root /home_skel && chmod -R a+rX,go-w /home_skel
 
-EXPOSE 8080
+EXPOSE 8080 6080
 WORKDIR /home/sandbox
 ENTRYPOINT ["/init"]
 CMD ["/usr/local/bin/start.sh"]

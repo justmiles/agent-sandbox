@@ -539,6 +539,50 @@ test_socket_mode() {
   wait_log so 'Starting agent'; sx so docker version >/dev/null || fail
 }
 
+# --- browser -----------------------------------------------------------------
+
+test_browser_off_by_default() {
+  start_c nobr -e AGENT=opencode; wait_log nobr 'Starting agent'
+  ! sx nobr pgrep -x Xvnc >/dev/null || fail "Xvnc runs"
+  ! sx nobr pgrep -f google-chrome >/dev/null || fail "Chrome runs"
+}
+test_browser() {
+  start_c br -e BROWSER=true -e AGENT=opencode; wait_log br 'Starting agent'
+  retry 120 sx br curl -fsS -o /dev/null http://127.0.0.1:9222/json/version || fail "no DevTools answer"
+  sx br curl -fsS http://127.0.0.1:9222/json/version | grep -F '"Browser": "Chrome/' || fail "not Chrome"
+  retry 60 sx br curl -fsS -o /dev/null http://127.0.0.1:6080/vnc.html || fail "no web viewer"
+  sx br curl -fsS http://127.0.0.1:6080/ | grep -F 'vnc.html?autoconnect=true' || fail "no index redirect"
+  # Chrome, the X server and the viewer run as sandbox.
+  for p in Xvnc websockify chrome; do
+    [ "$(sx br ps -o user= -C "$p" | sort -u)" = sandbox ] || fail "$p is not run by sandbox"
+  done
+  # DevTools and VNC listen on 127.0.0.1 only; the viewer on every address.
+  listening() { sx br awk -v p="$(printf ':%04X' "$1")" '$4 == "0A" && $2 ~ p"$" { print $2 }' /proc/net/tcp; }
+  [ "$(listening 9222)" = "0100007F:2406" ] || fail "DevTools: $(listening 9222)"
+  [ "$(listening 5900)" = "0100007F:170C" ] || fail "VNC: $(listening 5900)"
+  [ "$(listening 6080)" = "00000000:17C0" ] || fail "viewer: $(listening 6080)"
+  # Closing Chrome brings it back.
+  sx br pkill -x chrome
+  sleep 3
+  retry 60 sx br curl -fsS -o /dev/null http://127.0.0.1:9222/json/version || fail "Chrome not restarted"
+}
+test_browser_password() {
+  start_c brpw -e BROWSER=true -e BROWSER_VNC_PASSWORD=secret -e AGENT=opencode; wait_log brpw 'Starting agent'
+  retry 60 sx brpw pgrep -x Xvnc >/dev/null || fail "no Xvnc"
+  sx brpw pgrep -a Xvnc | grep -F -- '-SecurityTypes VncAuth' || fail "no VNC auth"
+  [ "$(rx brpw stat -c '%U %G %a' /run/agent-browser/passwd)" = "root sandbox 640" ] || fail "password file"
+}
+test_browser_mcp() {
+  v=$(vol brmcp)
+  start_c brmcp -v "$v:/home/sandbox" -e BROWSER=true; wait_log brmcp 'Claude Remote Control exited'
+  sx brmcp jq -e '.mcpServers["agent-browser"].args | index("--cdp-endpoint")' /home/sandbox/.claude.json >/dev/null ||
+    fail "agent-browser MCP server missing"
+  docker rm -f "$(cname brmcp)" >/dev/null
+  start_c brmcp2 -v "$v:/home/sandbox"; wait_log brmcp2 'Claude Remote Control exited'
+  ! sx brmcp2 jq -e '.mcpServers["agent-browser"]' /home/sandbox/.claude.json >/dev/null ||
+    fail "agent-browser MCP server kept with the browser off"
+}
+
 # --- runner ------------------------------------------------------------------
 
 trap cleanup EXIT

@@ -1,0 +1,38 @@
+#!/command/with-contenv bash
+# Google Chrome, as sandbox, on the virtual display. Its DevTools port listens on
+# 127.0.0.1 only. s6 starts it again when it exits, for example when its last
+# window is closed in the viewer.
+
+. /usr/local/lib/harness/root-env.sh
+. /usr/local/lib/harness/browser.sh
+
+browser_enabled || exec s6-pause
+browser_log chrome
+browser_wait_display
+
+# Chrome refuses a profile locked by another host, which an earlier container
+# with another hostname looks like. Remove the locks, as sandbox.
+"${AS_SANDBOX[@]}" rm -f "$BROWSER_PROFILE/SingletonLock" "$BROWSER_PROFILE/SingletonSocket" \
+  "$BROWSER_PROFILE/SingletonCookie"
+
+# BROWSER_CHROME_ARGS: more flags, split on spaces. Quotes are not honoured.
+read -ra extra <<<"${BROWSER_CHROME_ARGS:-}"
+
+# Chrome's sandbox needs user namespaces, which Docker's default seccomp
+# profile refuses, and its setuid helper fails there too. Without them, run
+# Chrome unsandboxed, as Playwright does in containers.
+if ! "${AS_SANDBOX[@]}" unshare --user --map-root-user true 2>/dev/null; then
+  echo "User namespaces are not available; starting Chrome with --no-sandbox"
+  extra=(--no-sandbox "${extra[@]}")
+fi
+
+# Remote debugging needs a profile other than the default one (Chrome 136+).
+exec "${AS_SANDBOX[@]}" google-chrome-stable \
+  --user-data-dir="$BROWSER_PROFILE" \
+  --remote-debugging-address=127.0.0.1 \
+  --remote-debugging-port="$BROWSER_CDP_PORT" \
+  --no-first-run --no-default-browser-check \
+  --password-store=basic \
+  --disable-dev-shm-usage \
+  --start-maximized \
+  "${extra[@]}"
