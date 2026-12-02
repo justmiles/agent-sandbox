@@ -1,0 +1,10 @@
+#!/command/with-contenv bash
+# The web viewer: noVNC, served by websockify, which relays to the VNC port.
+
+. /usr/local/lib/harness/root-env.sh
+. /usr/local/lib/harness/browser.sh
+
+browser_enabled || exec s6-pause
+browser_log web
+exec s6-setuidgid sandbox env HOME=/home/sandbox \
+  websockify --web /opt/novnc "0.0.0.0:$BROWSER_WEB_PORT" "127.0.0.1:$BROWSER_VNC_PORT"

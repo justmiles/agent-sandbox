@@ -1,0 +1,28 @@
+#!/command/with-contenv bash
+# The virtual display: a TigerVNC X server, its VNC port on 127.0.0.1 only.
+
+. /usr/local/lib/harness/root-env.sh
+. /usr/local/lib/harness/browser.sh
+
+browser_enabled || exec s6-pause
+browser_log display
+
+# A password, when set, is asked for by the web viewer. The file is written by
+# root, and sandbox (which runs the X server) can read it.
+auth=(-SecurityTypes None)
+install -d -o root -g root -m 0755 /run/agent-browser
+rm -f "$BROWSER_PASSWD"
+if [ -n "${BROWSER_VNC_PASSWORD:-}" ]; then
+  (umask 077 && printf '%s\n' "$BROWSER_VNC_PASSWORD" | vncpasswd -f >"$BROWSER_PASSWD")
+  chgrp sandbox "$BROWSER_PASSWD" && chmod 0640 "$BROWSER_PASSWD"
+  auth=(-SecurityTypes VncAuth -PasswordFile "$BROWSER_PASSWD")
+fi
+
+# Left over from an earlier run of this container, they stop the server starting.
+rm -f "/tmp/.X${BROWSER_DISPLAY#:}-lock" "/tmp/.X11-unix/X${BROWSER_DISPLAY#:}"
+install -d -o root -g root -m 1777 /tmp/.X11-unix
+
+exec s6-setuidgid sandbox env HOME=/home/sandbox \
+  Xvnc "$BROWSER_DISPLAY" -geometry "$BROWSER_RESOLUTION" -depth 24 \
+  -localhost -rfbport "$BROWSER_VNC_PORT" -AlwaysShared -AcceptSetDesktopSize \
+  -nolisten tcp "${auth[@]}"

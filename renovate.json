@@ -18,6 +18,12 @@
       "matchStrings": ["ENV CLAUDE_CODE_VERSION=(?<currentValue>\\S+)"],
       "datasourceTemplate": "npm",
       "depNameTemplate": "@anthropic-ai/claude-code"
+    },
+    {
+      "fileMatch": ["^Dockerfile$"],
+      "matchStrings": ["ENV PLAYWRIGHT_MCP_VERSION=(?<currentValue>\\S+)"],
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "@playwright/mcp"
     }
   ]
 }

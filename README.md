@@ -198,6 +198,28 @@ Don't grant control with `TS_EXTRA_ARGS=--operator=sandbox`. Without `TS_OPERATO
 
 `TS_OPERATOR` doesn't limit an agent that has Docker-in-Docker or the host's Docker socket. That agent is root on the host already.
 
+## Browser
+
+`BROWSER=true` gives the agent a real Google Chrome, with a window you can watch and use from a web page. Chrome runs as `sandbox` on a virtual display, with Openbox as the window manager, and noVNC shows that display on port 6080.
+
+```bash
+docker run -d --name agent-sandbox \
+  -e BROWSER=true \
+  -e BROWSER_VNC_PASSWORD=change-me \
+  --shm-size 1g \
+  -p 127.0.0.1:6080:6080 \
+  -v agent-sandbox-home:/home/sandbox \
+  ghcr.io/justmiles/agent-sandbox:latest
+```
+
+Open `http://127.0.0.1:6080` (or `http://<tailscale-name>:6080` with [Tailscale](#tailscale)). It connects and fits the display to the window. Closing Chrome's last window starts it again.
+
+The agent drives the same Chrome through its DevTools protocol (CDP) on `http://127.0.0.1:9222`, inside the container only. With `AGENT=claude`, the harness adds a user-scope MCP server named `agent-browser` on every start: [Playwright MCP](https://github.com/microsoft/playwright-mcp), pinned by `PLAYWRIGHT_MCP_VERSION`, connected to that port. Every Remote Control session gets its browser tools, and you see what it does in the viewer. Sign in to a site there yourself and the agent's session is signed in too. Other agents and scripts can connect to the same port, for example with Playwright's `chromium.connectOverCDP("http://127.0.0.1:9222")`. The harness owns the `agent-browser` entry: it is rewritten on every start, and removed when `BROWSER` is off.
+
+Chrome's profile is `~/.config/agent-browser`, in the home volume, so sign-ins and cookies last across restarts. The agent can read it, as it can everything in its home directory.
+
+Docker's default `/dev/shm` is 64 MB. Chrome runs with `--disable-dev-shm-usage`, so it works with that, but `--shm-size 1g` (`shm_size` in Nomad and Compose) is faster. Chrome comes from Google's apt repository, which only offers the current stable release, so each image build gets the latest Chrome.
+
 ## Environment variables
 
 All are optional.
@@ -214,6 +236,12 @@ All are optional.
 | `SANDBOX_GID`              | `1000`                           | Group ID of `sandbox`, with the same checks. |
 | `SANDBOX_GIDS`             | empty                            | Extra group IDs for `sandbox`, separated by commas or spaces. A group that doesn't exist is created as `sandbox-<gid>`. |
 | `DOCKER_DIND`              | off                              | `true` (exactly) runs a Docker daemon inside the container. Needs `--privileged`. |
+| `BROWSER`                  | off                              | `true` (exactly) runs Chrome with a web viewer and gives Claude Code browser tools. See [Browser](#browser). |
+| `BROWSER_WEB_PORT`         | `6080`                           | Port of the web viewer, on every address. |
+| `BROWSER_VNC_PASSWORD`     | empty (no password)              | Password the web viewer asks for. Up to 8 characters count (VNC's limit). |
+| `BROWSER_RESOLUTION`       | `1920x1080`                      | Starting size of the display. The viewer resizes it to fit its window. |
+| `BROWSER_CDP_PORT`         | `9222`                           | Chrome's DevTools port, on 127.0.0.1 only. |
+| `BROWSER_CHROME_ARGS`      | empty                            | More Chrome flags. Split on spaces; quotes are not honoured. |
 | `TS_AUTH_KEY`              | empty                            | Tailscale auth key. When set, `tailscale up` runs with it. The settings below that go to `tailscale up` apply only when this is set. |
 | `TS_HOSTNAME`              | empty                            | `tailscale up --hostname`. |
 | `TS_ACCEPT_ROUTES`         | off                              | `true` adds `--accept-routes` to `tailscale up`. |
@@ -228,7 +256,7 @@ All are optional.
 | `AGENTGATEWAY_MODEL_NAME`  | empty                            | Used by the shipped OpenCode config: display name of its one model. |
 | `S6_*`                     | see below                        | [s6-overlay settings](https://github.com/just-containers/s6-overlay#customizing-s6-behaviour). |
 
-The image also sets `S6_VERBOSITY=0`, `S6_CMD_WAIT_FOR_SERVICES_MAXTIME=300000` (startup services get 5 minutes), `CLAUDE_CODE_VERSION` (the preinstalled release) and `DISABLE_UPDATES=1`, which keeps Claude Code from updating itself. A new version comes with a new image.
+The image also sets `PLAYWRIGHT_MCP_VERSION` (the `@playwright/mcp` release used for `agent-browser`), `S6_VERBOSITY=0`, `S6_CMD_WAIT_FOR_SERVICES_MAXTIME=300000` (startup services get 5 minutes), `CLAUDE_CODE_VERSION` (the preinstalled release) and `DISABLE_UPDATES=1`, which keeps Claude Code from updating itself. A new version comes with a new image.
 
 ## Volumes
 
@@ -274,6 +302,7 @@ The agent runs as `sandbox`, with no sudo. Root runs the startup services, with 
 - **OpenCode has no password by default.** Anyone who can reach port 8080 can run commands as the agent. That includes other containers on the same Docker network and, with Tailscale, devices your tailnet policy lets in. Set `OPENCODE_SERVER_PASSWORD` and publish the port on `127.0.0.1` only.
 - **Unpinned downloads.** The shipped OpenCode config runs `npx -y @playwright/mcp@latest` and `npx -y @modelcontextprotocol/server-sequential-thinking`. `AGENT=itsaplan` runs `npx -y @itsaplan/runner@latest` unless `ITSAPLAN_RUNNER_VERSION` pins it. These run whatever npm serves at the time. Pin versions if that matters to you.
 - **Workspace trust file.** The image ships `~/workspace/.claude/settings.json` containing `"hasTrustDialogAccepted": true`. It was meant to mark the workspace as trusted, but it hasn't been verified to skip Claude Code's trust prompt, and it probably doesn't: Claude Code keeps trust decisions per project in `~/.claude.json` ([Claude Code docs](https://code.claude.com/docs/en/settings)). The file is copied back on every start if it's missing, also into a project you mount at `~/workspace`, so replace its contents (for example with `{}`) rather than deleting it. If Claude Code reports that the workspace isn't trusted, its own message suggests two fixes, neither tested here: run Claude Code interactively in the workspace once and accept the trust dialog, for example with `docker exec -it -u sandbox -e HOME=/home/sandbox -w /home/sandbox/workspace agent-sandbox claude`, or set `projects["/home/sandbox/workspace"].hasTrustDialogAccepted` to `true` in `~/.claude.json`. Either way, the trust decision is saved in the home volume.
+- **Browser viewer.** Anyone who can reach port 6080 sees and controls Chrome, including every site signed in there, and through it can act as the agent on the web. Set `BROWSER_VNC_PASSWORD` and publish the port on `127.0.0.1` only, or reach it over Tailscale. VNC passwords are short and sent without TLS, so don't rely on the password alone on a network you don't trust. The DevTools port listens on 127.0.0.1 only, but any process in the container, the agent's included, can use it.
 - **Tailscale.** Joining the tailnet exposes every port in the container to the devices your tailnet policy allows. Assume the agent can reach whatever your tailnet policy lets the node reach. Without `TS_OPERATOR=true`, any saved operator is cleared before code the agent controls runs, except inner Docker-in-Docker containers with a restart policy, which can start first. `TS_OPERATOR=true` gives the agent control of the node, including Tailscale SSH served as root. Settings made then stay in the state. Keep the state volume outside the home volume. See [Tailscale](#tailscale).
 
 ## Build and test

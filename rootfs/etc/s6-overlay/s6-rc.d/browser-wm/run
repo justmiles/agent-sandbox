@@ -1,0 +1,10 @@
+#!/command/with-contenv bash
+# A window manager, so Chrome's windows can be moved, resized and maximized.
+
+. /usr/local/lib/harness/root-env.sh
+. /usr/local/lib/harness/browser.sh
+
+browser_enabled || exec s6-pause
+browser_log wm
+browser_wait_display
+exec "${AS_SANDBOX[@]}" openbox
