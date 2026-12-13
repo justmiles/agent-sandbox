@@ -264,6 +264,128 @@ Packages from `~/package.nix` come first on the agent's PATH. Listing `claude-co
 
 After a change of `SANDBOX_UID` or `SANDBOX_GID`, files in the home directory that the old IDs owned are re-owned. Files of other owners, such as root, are left alone. So are other mounts under `/home/sandbox`, such as a project at `~/workspace`: they may be host directories. Fix their owners yourself if needed. In `/nix`, only directories are re-owned, so store files keep the old owner. They're read-only either way.
 
+## Agent instructions
+
+An agent doesn't know it's in a container. Left alone, it tries `sudo apt-get`, installs packages that vanish at the next restart, or binds a dev server to every interface. A short instruction file fixes most of that. The image doesn't ship one. Below is a starter to copy.
+
+Save it in the home volume, where each agent reads user-level instructions in every project:
+
+| Agent       | File                             |
+| ----------- | -------------------------------- |
+| Claude Code | `~/.claude/CLAUDE.md`            |
+| OpenCode    | `~/.config/opencode/AGENTS.md`   |
+| itsaplan    | See the runner's documentation.  |
+
+Keeping it out of `~/workspace` means a project you mount there doesn't need to carry it. Delete the parts that don't apply to how you run the container, and fill in the last section.
+
+````markdown
+# Your sandbox
+
+You run inside a Docker container built from agent-sandbox
+(https://github.com/justmiles/agent-sandbox). Read this before you install
+anything, start a long-running process, or touch files outside the workspace.
+
+## Who and where you are
+
+- You are the `sandbox` user. There is no sudo and no root. `apt-get` won't
+  work. Don't try to get around that; ask the user instead.
+- You start in `~/workspace` (`/home/sandbox/workspace`). The project is there.
+- The OS is Ubuntu 22.04. Nix is the package manager you can use.
+
+## What survives a restart
+
+- `/home/sandbox` is a volume. Files there survive restarts and new containers.
+- Everything outside it, such as `/tmp` and `/nix`, is lost when the container
+  is recreated.
+- The Nix profile is reset on every start. Anything installed with
+  `nix-env -i` is gone after a restart.
+- Processes you start are gone after a restart. Nothing starts them again.
+- Missing default files are copied back into the home directory on every
+  start. Deleting `~/package.nix` or `~/workspace/.claude/settings.json`
+  doesn't last. Edit them instead.
+
+## Tools
+
+Preinstalled: git, git-lfs, gh, go, gopls, node (npm, npx), devbox, direnv,
+docker CLI and compose, awscli2, rclone, jq, yq, curl, wget, make, rsync,
+socat, unzip, tree, watchexec, bubblewrap and an SSH client.
+
+To get something else:
+
+- For one command: `nix-shell -p <package> --run '<command>'`.
+- For a project: a `devbox.json`, `shell.nix` or flake in the project. Flakes
+  are enabled.
+- On every start: add the package to `~/package.nix`. It's installed at the
+  next start, not now, so use `nix-shell` until then.
+- Find package names with `nix search nixpkgs <name>`.
+
+`~/bin` is on your PATH and in the home volume. Put your own scripts and
+binaries there. `npm install -g` fails because Node lives in the read-only Nix
+store: use `npx` or a project-local install. `go install` writes to
+`~/go/bin`, which isn't on your PATH: use `GOBIN=~/bin go install ...`.
+
+## Check what you have
+
+What you can reach depends on how the container was started. Check rather
+than assume, and run these on your first session:
+
+```bash
+id                                        # user, groups (docker = socket access)
+docker info >/dev/null 2>&1 && echo "docker: yes" || echo "docker: no"
+tailscale status 2>/dev/null || echo "tailscale: not connected"
+nproc; free -h; df -h ~                   # CPU, memory, disk
+gh auth status; git config user.name; git config user.email
+ls ~/.ssh
+```
+
+### Docker
+
+If `docker info` works, you are effectively root on the host machine, either
+through the host's Docker socket or through Docker-in-Docker. Treat every
+Docker command as an action on the host:
+
+- Don't mount host paths, run `--privileged` containers, or use
+  `--network host` or `--pid host` unless the user asks.
+- Don't stop or remove containers, images, networks or volumes you didn't
+  create.
+- Give what you create a recognisable name or label, and clean up after
+  yourself.
+
+### Tailscale
+
+If `tailscale status` shows a node, other devices on the user's tailnet can
+reach any port you listen on. That's how the user reaches your dev servers:
+tell them the URL, `http://<node name>:<port>`. Don't run `tailscale set`,
+`up`, `down`, `serve` or `funnel` unless the user asks. `funnel` puts a port
+on the public internet.
+
+If there's no tailnet, bind dev servers to `127.0.0.1`.
+
+## Secrets
+
+The container's environment can hold keys and passwords, such as
+`TS_AUTH_KEY`, `AGENTGATEWAY_API_KEY` and `OPENCODE_SERVER_PASSWORD`. Your home
+directory holds credentials for git, gh, SSH and cloud tools. Don't print,
+log, commit or send any of them anywhere. Don't run a bare `env` or
+`printenv`; check single variables with `[ -n "$NAME" ]`.
+
+## Working habits
+
+- Keep work under `~/workspace` or elsewhere in the home directory. Use
+  `/tmp` only for things you can lose.
+- Run long-running processes in the background with output to a log file.
+  Tell the user how to stop them, and that a restart ends them.
+- Commit and push work that matters. The volume persists, but it's one disk.
+- Keep `~/SANDBOX-NOTES.md` up to date with what you learn about this
+  machine: what's installed, what you can reach, what failed and why. Read it
+  at the start of every session.
+
+## About this sandbox
+
+<!-- Fill this in: what the sandbox is for, which repositories and services
+it may touch, how you want to be told about results, and anything off limits. -->
+````
+
 ## Security
 
 The agent runs as `sandbox`, with no sudo. Root runs the startup services, with a fixed PATH, and doesn't run anything the agent can write, such as files under `/home/sandbox` or `/nix`. That keeps the agent from becoming root inside the container only while it has no Docker access and no way in through Tailscale SSH. With either Docker mode it is root on the host anyway. Tailscale SSH is served as root, so it is a way to root in the container whenever it's on and your tailnet policy lets the agent log in as root: with `TS_OPERATOR=true` the agent can turn it on, `--ssh` in `TS_EXTRA_ARGS` turns it on, and a setting saved in the state keeps it on.
